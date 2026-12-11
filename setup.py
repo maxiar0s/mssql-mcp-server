@@ -34,15 +34,16 @@ setup(
         "Topic :: Database",
         "License :: OSI Approved :: MIT License",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.8",
-        "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
     ],
-    python_requires=">=3.8",
+    python_requires=">=3.10",
     install_requires=[
-        "mcp>=0.1.0",
+        "mcp>=1.23,<2",
+        "anyio>=4,<5",
+        "starlette>=0.27,<1",
+        "uvicorn>=0.31,<1",
         "pyodbc>=4.0.0",
         "pydantic>=2.0.0",
         "sqlparse>=0.5.0",
@@ -58,7 +59,7 @@ setup(
     },
     entry_points={
         "console_scripts": [
-            "mssql-mcp-server=mssql_mcp_server.server:main",
+            "mssql-mcp-server=mssql_mcp_server.server:cli",
         ],
         "mcp_servers": [
             "mssql=mssql_mcp_server.server:app",

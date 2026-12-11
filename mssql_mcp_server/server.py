@@ -5,6 +5,7 @@ Provides read-only SQL query execution and table introspection capabilities via 
 """
 
 import asyncio
+import anyio
 import hashlib
 import logging
 import os
@@ -641,6 +642,19 @@ class SQLExecutor:
 app = Server("mssql_mcp_server")
 
 
+# One limiter per process/event loop. Worker threads retain their slot until
+# the blocking ODBC operation finishes, including on request cancellation.
+def db_limiter():
+    limiter = getattr(db_limiter, "_instance", None)
+    if limiter is None:
+        limit = int(os.getenv("MCP_MAX_CONCURRENT_REQUESTS", "4"))
+        if limit < 1:
+            raise ValueError("MCP_MAX_CONCURRENT_REQUESTS must be positive")
+        limiter = anyio.CapacityLimiter(limit)
+        db_limiter._instance = limiter
+    return limiter
+
+
 def _build_table_filter_sql(security: SecurityConfig) -> Tuple[str, List[str]]:
     clauses = [
         "s.name IN ({})".format(", ".join("?" for _ in security.allowed_schemas))
@@ -660,6 +674,10 @@ def _build_table_filter_sql(security: SecurityConfig) -> Tuple[str, List[str]]:
 
 @app.list_resources()
 async def list_resources() -> List[Resource]:
+    return await anyio.to_thread.run_sync(_list_resources_sync, limiter=db_limiter())
+
+
+def _list_resources_sync() -> List[Resource]:
     """List MSSQL tables as resources."""
     try:
         security = load_security_config()
@@ -729,6 +747,10 @@ async def list_resources() -> List[Resource]:
 
 @app.read_resource()
 async def read_resource(uri: AnyUrl) -> str:
+    return await anyio.to_thread.run_sync(_read_resource_sync, uri, limiter=db_limiter())
+
+
+def _read_resource_sync(uri: AnyUrl) -> str:
     """Read table schema or data."""
     uri_str = str(uri)
     logger.info("Reading resource | uri=%s", uri_str)
@@ -761,14 +783,14 @@ async def read_resource(uri: AnyUrl) -> str:
             with conn.cursor() as cursor:
                 apply_cursor_timeout(cursor, security.query_timeout)
                 if resource_type == "schema":
-                    return await _read_table_schema(cursor, schema, table, security)
-                return await _read_table_data(cursor, schema, table, security)
+                    return _read_table_schema(cursor, schema, table, security)
+                return _read_table_data(cursor, schema, table, security)
     except Exception as exc:
         logger.error("Error reading resource %s: %s", uri, exc)
         raise RuntimeError(f"Error reading resource: {exc}")
 
 
-async def _read_table_schema(
+def _read_table_schema(
     cursor, schema: str, table: str, security: SecurityConfig
 ) -> str:
     cursor.execute(
@@ -828,7 +850,7 @@ async def _read_table_schema(
     return "\n".join(result)
 
 
-async def _read_table_data(
+def _read_table_data(
     cursor, schema: str, table: str, security: SecurityConfig
 ) -> str:
     cursor.execute(f"SELECT TOP {security.max_rows} * FROM [{schema}].[{table}]")
@@ -899,7 +921,9 @@ async def call_tool(name: str, arguments: dict) -> List[TextContent]:
         security = load_security_config()
         executor = SQLExecutor(connection_string, security)
 
-        success, results, error = executor.execute_query(query)
+        success, results, error = await anyio.to_thread.run_sync(
+            executor.execute_query, query, limiter=db_limiter()
+        )
 
         if success:
             return [TextContent(type="text", text="\n".join(results))]
@@ -912,6 +936,15 @@ async def call_tool(name: str, arguments: dict) -> List[TextContent]:
 async def main():
     """Main entry point to run the MCP server."""
     from mcp.server.stdio import stdio_server
+
+    transport = os.getenv("MCP_TRANSPORT", "stdio").strip().lower()
+    if transport not in {"stdio", "streamable-http"}:
+        raise ValueError("MCP_TRANSPORT must be stdio or streamable-http")
+    settings = None
+    if transport == "streamable-http":
+        from .transport import http_settings, run_http
+        settings = http_settings()
+    db_limiter()
 
     logger.info("Starting MSSQL MCP Server v%s", __version__)
 
@@ -939,6 +972,10 @@ async def main():
         logger.error("Failed to connect to database: %s", exc)
         sys.exit(1)
 
+    if settings is not None:
+        await run_http(app, settings)
+        return
+
     async with stdio_server() as (read_stream, write_stream):
         try:
             await app.run(
@@ -949,5 +986,9 @@ async def main():
             raise
 
 
-if __name__ == "__main__":
+def cli():
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    cli()
