@@ -317,3 +317,11 @@ MIT License - see LICENSE file for details
 
 - Built on the [Model Context Protocol](https://github.com/anthropics/mcp)
 - Uses [pyodbc](https://github.com/mkleehammer/pyodbc) for database connectivity
+
+## Local Streamable HTTP
+
+Python 3.10+ is required. Install dependencies with `python -m pip install -r requirements.txt`. STDIO remains the default. For HTTP, set `MCP_TRANSPORT=streamable-http`, `MCP_HOST=127.0.0.1`, `MCP_PORT=9002`, and a unique `MCP_AUTH_TOKEN` (generate with `python -c "import secrets; print(secrets.token_hex(32))"`). Keep database credentials and tokens outside version control. Use a database account with read-only grants; application SQL validation is not a substitute for database permissions.
+
+Run `dotenvx run -f .env.fn -- python run_server.py` (dotenvx installed separately). A second instance can use `.env.tn`, a different database, port 9003 and a different token. Both use the same source and virtual environment. Each file must contain the normal MSSQL connection and security variables. No multi-database routing or shared mutable database selection is used.
+
+Connect an MCP client to `http://127.0.0.1:9002/mcp` with `Authorization: Bearer <token>`. The endpoint uses stateless Streamable HTTP and exact token matching; only loopback binding is permitted. The database is checked before the HTTP listener starts. `MCP_MAX_CONCURRENT_REQUESTS` (default 4) limits blocking database operations per process. The existing SQL and resource policies apply to both transports. Do not expose this service to a network without a separate security review.
